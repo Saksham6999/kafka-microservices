@@ -1,0 +1,8 @@
+server:
+  port: 8080
+
+kafka:
+  bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+  topic:
+    order-created: order-created
+    payment-status: payment-status

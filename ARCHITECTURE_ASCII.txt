@@ -1,0 +1,267 @@
+# Kafka Microservices Architecture
+
+## High-Level Architecture Diagram
+
+┌──────────────────────────────────────────────────────────────────────────────┐
+│                        KAFKA MICROSERVICES DEMO                              │
+└──────────────────────────────────────────────────────────────────────────────┘
+
+                                    ┌──────────┐
+                                    │  Client  │
+                                    │  (curl)  │
+                                    └─────┬────┘
+                                          │
+                                    POST /orders
+                                    {userId, amount}
+                                          │
+                                          ▼
+                        ┌─────────────────────────────────┐
+                        │      ORDER SERVICE (8081)       │
+                        │                                 │
+                        │  ┌──────────────────────────┐  │
+                        │  │  OrderController         │  │
+                        │  │  - POST /orders          │  │
+                        │  │  - GET /orders/{id}      │  │
+                        │  └──────────┬───────────────┘  │
+                        │             │                   │
+                        │             ▼                   │
+                        │  ┌──────────────────────────┐  │
+                        │  │  OrderRepository (H2)    │  │
+                        │  │  - Save order (PENDING)  │  │
+                        │  └──────────────────────────┘  │
+                        │             │                   │
+                        │             ▼                   │
+                        │  ┌──────────────────────────┐  │
+                        │  │  OrderProducer (Kafka)   │  │
+                        │  │  - Publish order-created │  │
+                        │  └──────────────────────────┘  │
+                        └─────────────┬───────────────────┘
+                                      │
+                              order-created event
+                       {orderId, userId, amount, status:PENDING}
+                                      │
+                                      ▼
+                        ┌─────────────────────────────┐
+                        │    APACHE KAFKA BROKER      │
+                        │                             │
+                        │  Topic: order-created       │
+                        │  Partition: 0               │
+                        │  Replication: 1             │
+                        └──────────┬──────────────────┘
+                                   │
+                    ┌──────────────┴──────────────┐
+                    │                             │
+                    ▼                             │
+    ┌─────────────────────────────────┐          │
+    │   PAYMENT SERVICE (8082)        │          │
+    │                                 │          │
+    │  ┌──────────────────────────┐  │          │
+    │  │  PaymentListener         │  │          │
+    │  │  @KafkaListener          │  │          │
+    │  │  - Consume order-created │  │          │
+    │  └──────────┬───────────────┘  │          │
+    │             │                   │          │
+    │             ▼                   │          │
+    │  ┌──────────────────────────┐  │          │
+    │  │  Payment Processing      │  │          │
+    │  │  - Validate order        │  │          │
+    │  │  - Process payment       │  │          │
+    │  │  - Generate txn ID       │  │          │
+    │  └──────────┬───────────────┘  │          │
+    │             │                   │          │
+    │             ▼                   │          │
+    │  ┌──────────────────────────┐  │          │
+    │  │  PaymentProducer         │  │          │
+    │  │  - Publish payment-status│  │          │
+    │  └──────────────────────────┘  │          │
+    └─────────────┬───────────────────┘          │
+                  │                              │
+         payment-status event                    │
+    {orderId, paymentStatus:SUCCESS,            │
+     transactionId}                             │
+                  │                              │
+                  ▼                              │
+    ┌─────────────────────────────┐             │
+    │    APACHE KAFKA BROKER      │             │
+    │                             │             │
+    │  Topic: payment-status      │             │
+    │  Partition: 0               │             │
+    │  Replication: 1             │◀────────────┘
+    └──────────┬──────────────────┘
+               │
+               │ payment-status event
+               │
+               ▼
+┌─────────────────────────────────┐
+│  NOTIFICATION SERVICE (8083)    │
+│                                 │
+│  ┌──────────────────────────┐  │
+│  │  NotificationListener    │  │
+│  │  @KafkaListener          │  │
+│  │  - Consume payment-status│  │
+│  └──────────┬───────────────┘  │
+│             │                   │
+│             ▼                   │
+│  ┌──────────────────────────┐  │
+│  │  Notification Handler    │  │
+│  │  - Send email (mock)     │  │
+│  │  - Send SMS (mock)       │  │
+│  │  - Log notification      │  │
+│  └──────────────────────────┘  │
+│                                 │
+└─────────────────────────────────┘
+
+
+## Event Flow Sequence
+
+┌────────┐     ┌─────────┐     ┌───────┐     ┌─────────┐     ┌──────────────┐
+│ Client │     │  Order  │     │ Kafka │     │ Payment │     │ Notification │
+└───┬────┘     └────┬────┘     └───┬───┘     └────┬────┘     └──────┬───────┘
+    │               │              │              │                  │
+    │ POST /orders  │              │              │                  │
+    ├──────────────>│              │              │                  │
+    │               │              │              │                  │
+    │               │ Save order   │              │                  │
+    │               │ (H2, PENDING)│              │                  │
+    │               │              │              │                  │
+    │               │ Publish      │              │                  │
+    │               ├─────────────>│              │                  │
+    │               │ order-created│              │                  │
+    │               │              │              │                  │
+    │ 200 OK        │              │              │                  │
+    │ {order}       │              │              │                  │
+    │<──────────────┤              │              │                  │
+    │               │              │              │                  │
+    │               │              │ Consume      │                  │
+    │               │              ├─────────────>│                  │
+    │               │              │ order-created│                  │
+    │               │              │              │                  │
+    │               │              │              │ Process payment  │
+    │               │              │              │ (300ms delay)    │
+    │               │              │              │                  │
+    │               │              │ Publish      │                  │
+    │               │              │<─────────────┤                  │
+    │               │              │ payment-     │                  │
+    │               │              │ status       │                  │
+    │               │              │              │                  │
+    │               │              │              │ Consume          │
+    │               │              │              │ payment-status   │
+    │               │              ├─────────────────────────────────>│
+    │               │              │              │                  │
+    │               │              │              │ Send notification│
+    │               │              │              │ (mock)           │
+    │               │              │              │                  │
+    ▼               ▼              ▼              ▼                  ▼
+
+
+## Data Models
+
+┌─────────────────────────────────────────────────────────────────┐
+│ Order (order-created topic)                                     │
+├─────────────────────────────────────────────────────────────────┤
+│ {                                                               │
+│   "orderId": "uuid-string",                                     │
+│   "userId": "string",                                           │
+│   "amount": 199.99,                                             │
+│   "status": "PENDING"                                           │
+│ }                                                               │
+└─────────────────────────────────────────────────────────────────┘
+
+┌─────────────────────────────────────────────────────────────────┐
+│ PaymentEvent (payment-status topic)                            │
+├─────────────────────────────────────────────────────────────────┤
+│ {                                                               │
+│   "orderId": "uuid-string",                                     │
+│   "paymentStatus": "SUCCESS",                                   │
+│   "transactionId": "txn-uuid-string"                           │
+│ }                                                               │
+└─────────────────────────────────────────────────────────────────┘
+
+
+## Kafka Topics
+
+┌────────────────┬──────────────────┬─────────────────────┬────────────────────┐
+│ Topic Name     │ Producer         │ Consumer            │ Key                │
+├────────────────┼──────────────────┼─────────────────────┼────────────────────┤
+│ order-created  │ Order Service    │ Payment Service     │ orderId            │
+│ payment-status │ Payment Service  │ Notification Svc    │ orderId            │
+└────────────────┴──────────────────┴─────────────────────┴────────────────────┘
+
+
+## Container Network
+
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ Docker Network: kafka-microservices_default                                 │
+├─────────────────────────────────────────────────────────────────────────────┤
+│                                                                             │
+│  ┌──────────────┐    ┌──────────────┐    ┌──────────────┐                │
+│  │  Zookeeper   │◀───┤    Kafka     │    │              │                │
+│  │  :2181       │    │  :9092(ext)  │    │              │                │
+│  └──────────────┘    │  :29092(int) │    │              │                │
+│                      └──────┬───────┘    │              │                │
+│                             │            │              │                │
+│  ┌──────────────────────────┼────────────┼──────────────┼──────────────┐ │
+│  │                          │            │              │              │ │
+│  │  ┌──────────────┐   ┌────▼──────┐  ┌─▼────────────┐ ┌─▼───────────┐│ │
+│  │  │Order Service │   │  Payment  │  │ Notification │ │             ││ │
+│  │  │   :8081      │   │  Service  │  │   Service    │ │             ││ │
+│  │  │              │   │   :8082   │  │    :8083     │ │             ││ │
+│  │  └──────────────┘   └───────────┘  └──────────────┘ └─────────────┘│ │
+│  │                                                                      │ │
+│  └──────────────────────────────────────────────────────────────────────┘ │
+│                                                                             │
+└─────────────────────────────────────────────────────────────────────────────┘
+
+
+## Image Prompt for Visual Diagram
+
+"Modern cloud architecture diagram showing three microservices connected via Apache 
+Kafka message broker. Order Service (blue box) receives HTTP POST requests and 
+publishes to order-created topic. Payment Service (green box) consumes orders and 
+publishes to payment-status topic. Notification Service (orange box) consumes 
+payment events. Show Kafka logo in center with topic arrows connecting services. 
+Include database icon for Order Service. Use flat design, modern color palette, 
+clean lines, and cloud-native style. Add small icons for REST API, Kafka topics, 
+and message flow arrows."
+
+
+## Technology Stack Visualization
+
+┌─────────────────────────────────────────────────────────────────┐
+│ Application Layer                                               │
+│  ┌──────────────────────────────────────────────────────────┐  │
+│  │ Spring Boot 3.2.0                                        │  │
+│  │  ├─ Spring Web (Order Service REST API)                 │  │
+│  │  ├─ Spring Data JPA (Order persistence)                 │  │
+│  │  └─ Spring Kafka (Event streaming)                      │  │
+│  └──────────────────────────────────────────────────────────┘  │
+└─────────────────────────────────────────────────────────────────┘
+
+┌─────────────────────────────────────────────────────────────────┐
+│ Messaging Layer                                                 │
+│  ┌──────────────────────────────────────────────────────────┐  │
+│  │ Apache Kafka 7.4.0                                       │  │
+│  │  ├─ Topic: order-created                                │  │
+│  │  └─ Topic: payment-status                               │  │
+│  └──────────────────────────────────────────────────────────┘  │
+└─────────────────────────────────────────────────────────────────┘
+
+┌─────────────────────────────────────────────────────────────────┐
+│ Data Layer                                                      │
+│  ┌──────────────────────────────────────────────────────────┐  │
+│  │ H2 In-Memory Database (Order Service)                   │  │
+│  └──────────────────────────────────────────────────────────┘  │
+└─────────────────────────────────────────────────────────────────┘
+
+┌─────────────────────────────────────────────────────────────────┐
+│ Infrastructure Layer                                            │
+│  ┌──────────────────────────────────────────────────────────┐  │
+│  │ Docker + Docker Compose                                  │  │
+│  │  ├─ Zookeeper Container                                  │  │
+│  │  ├─ Kafka Container                                      │  │
+│  │  ├─ Order Service Container                              │  │
+│  │  ├─ Payment Service Container                            │  │
+│  │  └─ Notification Service Container                       │  │
+│  └──────────────────────────────────────────────────────────┘  │
+└─────────────────────────────────────────────────────────────────┘
+
