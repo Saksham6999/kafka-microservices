@@ -666,10 +666,6 @@ This project is provided for educational and demonstration purposes.
 
 Contributions, issues, and feature requests are welcome! Feel free to check the [issues page](../../issues).
 
-## 👨‍💻 Author
-
-Built with ❤️ to demonstrate modern microservices architecture patterns.
-
 ---
 
 ⭐ **If you find this project helpful, please give it a star!** ⭐
